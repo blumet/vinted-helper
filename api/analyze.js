@@ -87,7 +87,7 @@ async function generateListing(analysis, price) {
   };
 }
 
-export default async function handler(req, res) {
+module.exports = async (req, res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Content-Type", "application/json");
 
@@ -118,4 +118,4 @@ export default async function handler(req, res) {
     console.error("Error:", err);
     res.status(500).json({ error: err.message });
   }
-}
+};
