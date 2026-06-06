@@ -1,168 +1,121 @@
-<div style="padding: 1.5rem 0;">
-  <h2 class="sr-only">Vinted batch photo uploader</h2>
-  
-  <div id="upload-area" style="border: 2px dashed var(--color-border-secondary); border-radius: var(--border-radius-lg); padding: 2rem; text-align: center; margin-bottom: 1.5rem; cursor: pointer; background: var(--color-background-secondary);" ondrop="handleDrop(event)" ondragover="event.preventDefault()" ondragleave="event.preventDefault()">
-    <i class="ti ti-cloud-upload" style="font-size: 32px; color: var(--color-text-secondary); margin-bottom: 12px; display: block;"></i>
-    <p style="font-size: 15px; color: var(--color-text-primary); margin: 0 0 8px;">Drag photos here or <label style="color: var(--color-text-info); cursor: pointer; text-decoration: underline;">click to upload</label></p>
-    <p style="font-size: 13px; color: var(--color-text-secondary); margin: 0;">PNG, JPG, WebP — multiple files OK</p>
-    <input type="file" id="file-input" multiple accept="image/*" style="display: none;" onchange="handleFiles(event)">
-  </div>
+const Anthropic = require("@anthropic-ai/sdk");
 
-  <div id="progress-area" style="margin-bottom: 1.5rem;">
-    <div id="status" style="font-size: 14px; color: var(--color-text-secondary); margin-bottom: 8px;"></div>
-  </div>
+const API_KEY = process.env.ANTHROPIC_API_KEY;
 
-  <div id="results-area" style="display: none;">
-    <div style="display: flex; gap: 12px; margin-bottom: 1rem;">
-      <button onclick="exportCSV()" style="padding: 8px 16px; font-size: 14px; border: 0.5px solid var(--color-border-secondary); border-radius: var(--border-radius-md); background: var(--color-background-primary); cursor: pointer; display: flex; align-items: center; gap: 6px;">
-        <i class="ti ti-download" style="font-size: 16px;"></i> Export CSV
-      </button>
-      <button onclick="clearResults()" style="padding: 8px 16px; font-size: 14px; border: 0.5px solid var(--color-border-secondary); border-radius: var(--border-radius-md); background: var(--color-background-primary); cursor: pointer; display: flex; align-items: center; gap: 6px;">
-        <i class="ti ti-trash" style="font-size: 16px;"></i> Clear
-      </button>
-    </div>
+async function analyzePhoto(base64Image) {
+  let mediaType = "image/jpeg";
+  if (base64Image.startsWith("/9j/")) {
+    mediaType = "image/jpeg";
+  } else if (base64Image.startsWith("iVBORw0KGgo")) {
+    mediaType = "image/png";
+  } else if (base64Image.startsWith("UklGRi")) {
+    mediaType = "image/webp";
+  } else if (base64Image.startsWith("Gif8")) {
+    mediaType = "image/gif";
+  }
 
-    <div style="overflow-x: auto;">
-      <table style="width: 100%; font-size: 13px; border-collapse: collapse;">
-        <thead>
-          <tr style="border-bottom: 0.5px solid var(--color-border-tertiary);">
-            <th style="text-align: left; padding: 12px 8px; font-weight: 500; color: var(--color-text-primary);">Title</th>
-            <th style="text-align: left; padding: 12px 8px; font-weight: 500; color: var(--color-text-primary);">Price</th>
-            <th style="text-align: left; padding: 12px 8px; font-weight: 500; color: var(--color-text-primary);">Condition</th>
-            <th style="text-align: left; padding: 12px 8px; font-weight: 500; color: var(--color-text-primary);">Color</th>
-            <th style="text-align: left; padding: 12px 8px; font-weight: 500; color: var(--color-text-primary);">Ship Cost</th>
-          </tr>
-        </thead>
-        <tbody id="results-table">
-        </tbody>
-      </table>
-    </div>
-  </div>
+  const client = new Anthropic({
+    apiKey: API_KEY,
+  });
 
-  <div id="error-area" style="display: none; padding: 12px; background: var(--color-background-danger); border-radius: var(--border-radius-md); color: var(--color-text-danger); font-size: 13px; margin-bottom: 1rem;"></div>
-</div>
+  const response = await client.messages.create({
+    model: "claude-opus-4-1-20250805",
+    max_tokens: 500,
+    messages: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "image",
+            source: {
+              type: "base64",
+              media_type: mediaType,
+              data: base64Image,
+            },
+          },
+          {
+            type: "text",
+            text: "Analyze this clothing item for a Vinted listing. Extract: brand, garment_type (e.g., jacket, blazer, sweater, pants), condition (mint/excellent/good/fair), color, size, visible defects. Return ONLY valid JSON with these keys: brand, garment_type, condition, color, size, defects. No preamble, no markdown.",
+          },
+        ],
+      },
+    ],
+  });
 
-<script>
-let results = [];
-
-function handleDrop(e) {
-  e.preventDefault();
-  e.stopPropagation();
-  const files = e.dataTransfer.files;
-  processFiles(Array.from(files));
+  let text = response.content[0].text;
+  const jsonMatch = text.match(/\{[\s\S]*\}/);
+  if (jsonMatch) {
+    text = jsonMatch[0];
+  }
+  return JSON.parse(text);
 }
 
-function handleFiles(e) {
-  const files = e.target.files;
-  processFiles(Array.from(files));
+async function estimatePrice(brand, condition) {
+  const conditions = { mint: 1.0, excellent: 0.8, good: 0.6, fair: 0.4 };
+  const basePrice = 40;
+  const discount = conditions[condition] || 0.5;
+  return Math.round(basePrice * discount);
 }
 
-async function processFiles(files) {
-  if (files.length === 0) return;
-  
-  results = [];
-  document.getElementById('results-table').innerHTML = '';
-  document.getElementById('results-area').style.display = 'none';
-  document.getElementById('error-area').style.display = 'none';
-  document.getElementById('status').textContent = `Processing ${files.length} file(s)...`;
-  
-  for (let i = 0; i < files.length; i++) {
-    const file = files[i];
-    document.getElementById('status').textContent = `Processing ${i + 1} of ${files.length}...`;
-    
-    try {
-      const reader = new FileReader();
-      reader.onload = async (evt) => {
-        const base64 = evt.target.result.split(',')[1];
-        try {
-          const res = await fetch('/api/analyze', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ image: base64 })
-          });
-          const data = await res.json();
-          
-          if (data.error) {
-            showError(`File ${i + 1}: ${data.error}`);
-          } else {
-            results.push(data);
-            addRowToTable(data);
-          }
-          
-          if (results.length > 0) {
-            document.getElementById('results-area').style.display = 'block';
-          }
-          
-          if (i === files.length - 1 || results.length === files.length) {
-            document.getElementById('status').textContent = `Done. ${results.length} listing(s) ready.`;
-          }
-        } catch (e) {
-          showError(`File ${i + 1}: ${e.message}`);
-        }
-      };
-      reader.readAsDataURL(file);
-    } catch (e) {
-      showError(`File ${i + 1}: ${e.message}`);
+async function generateListing(analysis, price) {
+  const client = new Anthropic({
+    apiKey: API_KEY,
+  });
+
+  const titleResponse = await client.messages.create({
+    model: "claude-opus-4-1-20250805",
+    max_tokens: 60,
+    messages: [
+      {
+        role: "user",
+        content: `Generate a catchy Vinted listing title (max 60 chars) for a ${analysis.condition} ${analysis.garment_type || "item"}. Brand: ${analysis.brand || "Designer"}. Color: ${analysis.color}. Make it searchable and appealing. Just the title, no quotes.`,
+      },
+    ],
+  });
+
+  const title = titleResponse.content[0].text.trim();
+
+  return {
+    title: title,
+    description: `${analysis.garment_type || "Item"} in ${analysis.condition} condition. Color: ${analysis.color}. Size: ${analysis.size}. ${
+      analysis.defects && analysis.defects !== "none"
+        ? `Defects: ${analysis.defects}.`
+        : "No visible defects."
+    }`,
+    price: price,
+    shipping: { weight: "300g", costEUR: 3.0, recommendation: "buyer" },
+  };
+}
+
+export default async function handler(req, res) {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Content-Type", "application/json");
+
+  if (req.method === "OPTIONS") {
+    res.status(200).end();
+    return;
+  }
+
+  if (req.method !== "POST") {
+    res.status(405).json({ error: "Method not allowed" });
+    return;
+  }
+
+  try {
+    const { image } = req.body;
+
+    if (!image) {
+      res.status(400).json({ error: "No image provided" });
+      return;
     }
+
+    const analysis = await analyzePhoto(image);
+    const price = await estimatePrice(analysis.brand, analysis.condition);
+    const listing = await generateListing(analysis, price);
+
+    res.status(200).json(listing);
+  } catch (err) {
+    console.error("Error:", err);
+    res.status(500).json({ error: err.message });
   }
 }
-
-function addRowToTable(listing) {
-  const row = document.createElement('tr');
-  row.style.borderBottom = '0.5px solid var(--color-border-tertiary)';
-  row.innerHTML = `
-    <td style="padding: 12px 8px; color: var(--color-text-primary);">${escapeHtml(listing.title)}</td>
-    <td style="padding: 12px 8px; color: var(--color-text-primary);">€${listing.price}</td>
-    <td style="padding: 12px 8px; color: var(--color-text-secondary); font-size: 12px;">${escapeHtml(listing.description.split('.')[0])}</td>
-    <td style="padding: 12px 8px; color: var(--color-text-secondary); font-size: 12px;">${escapeHtml(listing.shipping.recommendation)}</td>
-    <td style="padding: 12px 8px; color: var(--color-text-secondary);">€${listing.shipping.costEUR}</td>
-  `;
-  document.getElementById('results-table').appendChild(row);
-}
-
-function exportCSV() {
-  if (results.length === 0) return;
-  
-  const headers = ['Title', 'Description', 'Price', 'Shipping Cost', 'Shipping Rec'];
-  const rows = results.map(r => [
-    `"${r.title.replace(/"/g, '""')}"`,
-    `"${r.description.replace(/"/g, '""')}"`,
-    r.price,
-    r.shipping.costEUR,
-    r.shipping.recommendation
-  ]);
-  
-  const csv = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
-  const blob = new Blob([csv], { type: 'text/csv' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `vinted-listings-${Date.now()}.csv`;
-  a.click();
-  URL.revokeObjectURL(url);
-}
-
-function clearResults() {
-  results = [];
-  document.getElementById('results-table').innerHTML = '';
-  document.getElementById('results-area').style.display = 'none';
-  document.getElementById('status').textContent = '';
-  document.getElementById('file-input').value = '';
-}
-
-function showError(msg) {
-  const area = document.getElementById('error-area');
-  area.style.display = 'block';
-  area.textContent += (area.textContent ? '\n' : '') + msg;
-}
-
-function escapeHtml(text) {
-  const div = document.createElement('div');
-  div.textContent = text;
-  return div.innerHTML;
-}
-
-document.getElementById('upload-area').addEventListener('click', () => {
-  document.getElementById('file-input').click();
-});
-</script>
